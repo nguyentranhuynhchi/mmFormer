@@ -16,7 +16,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import evaluate_predictions as eval_preds
-from mmformer.mmformer import Model
+from mmformer.evaluate_myops import build_parser as build_eval_parser
+from mmformer.mmformer import MODALITY_COMBINATIONS, Model, parse_modality_mask, sample_modality_mask
+from mmformer.train_myops import build_parser as build_train_parser
 import predict
 
 
@@ -138,6 +140,29 @@ class TestMMFormerCLIEntrypoints(unittest.TestCase):
             self.assertIn("summary", metrics_data)
             self.assertIn("scar", metrics_data["summary"])
             self.assertIn("edema_inclusive", metrics_data["summary"])
+
+    def test_modality_mask_and_dropout_flags_backward_compatible(self) -> None:
+        # Default flags keep original full-modality behavior
+        train_args_default = build_train_parser().parse_args([])
+        self.assertFalse(train_args_default.modality_dropout)
+        train_args_enabled = build_train_parser().parse_args(["--modality-dropout"])
+        self.assertTrue(train_args_enabled.modality_dropout)
+
+        eval_args_default = build_eval_parser().parse_args(["--ckpt", "m.pt"])
+        self.assertIsNone(eval_args_default.modality_mask)
+        eval_args_masked = build_eval_parser().parse_args(["--ckpt", "m.pt", "--modality-mask", "1,0,1"])
+        self.assertEqual(parse_modality_mask(eval_args_masked.modality_mask), (True, False, True))
+        self.assertEqual(parse_modality_mask("010"), (False, True, False))
+        self.assertIsNone(parse_modality_mask(None))
+        with self.assertRaises(ValueError):
+            parse_modality_mask("0,0,0")
+
+        # sample_modality_mask always yields valid non-empty masks from the 7 combinations
+        sampled = sample_modality_mask(batch_size=32, num_modals=3)
+        self.assertEqual(sampled.shape, (32, 3))
+        self.assertEqual(sampled.dtype, torch.bool)
+        for row in sampled.tolist():
+            self.assertIn(tuple(row), MODALITY_COMBINATIONS)
 
 
 if __name__ == "__main__":

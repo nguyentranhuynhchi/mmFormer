@@ -35,7 +35,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from mmformer.mmformer import Model
+from mmformer.mmformer import Model, sample_modality_mask
 from mmformer.data.dataset_myops import (
     MyopsDataset,
     RandomGenerator,
@@ -239,6 +239,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no_pin_memory", dest="pin_memory", action="store_false", help=argparse.SUPPRESS)
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume training from")
     parser.add_argument(
+        "--modality-dropout",
+        "--modality_dropout",
+        dest="modality_dropout",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable random modality dropout during training for missing-modality experiments (default: False)",
+    )
+    parser.add_argument(
         "--measure-efficiency",
         "--measure_efficiency",
         dest="measure_efficiency",
@@ -391,6 +399,7 @@ def main(argv: Any = None) -> None:
         "amp": str(amp_dtype) if amp_dtype else "none",
         "num_workers": args.num_workers,
         "pin_memory": pin_memory,
+        "modality_dropout": bool(args.modality_dropout),
         "measure_efficiency": bool(args.measure_efficiency),
     }
     with open(log_dir / "config.json", "w", encoding="utf-8") as f:
@@ -556,12 +565,17 @@ def main(argv: Any = None) -> None:
         for batch_idx, batch in enumerate(train_loader):
             images = batch["image"].to(device, non_blocking=pin_memory)
             labels = batch["label"].to(device, non_blocking=pin_memory)
+            batch_mask = (
+                sample_modality_mask(images.size(0), num_modals=3, device=device)
+                if args.modality_dropout
+                else None
+            )
 
             optimizer.zero_grad(set_to_none=True)
 
             if amp_dtype is not None:
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype):
-                    fuse_pred, sep_preds, prm_preds = model(images)
+                    fuse_pred, sep_preds, prm_preds = model(images, mask=batch_mask)
                     loss, loss_metrics = compute_mmformer_loss(
                         fuse_pred, sep_preds, prm_preds, labels
                     )
@@ -573,7 +587,7 @@ def main(argv: Any = None) -> None:
                     loss.backward()
                     optimizer.step()
             else:
-                fuse_pred, sep_preds, prm_preds = model(images)
+                fuse_pred, sep_preds, prm_preds = model(images, mask=batch_mask)
                 loss, loss_metrics = compute_mmformer_loss(
                     fuse_pred, sep_preds, prm_preds, labels
                 )

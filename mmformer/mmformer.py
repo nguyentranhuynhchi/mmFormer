@@ -443,3 +443,52 @@ class Model(nn.Module):
 
 # Alias for canonical naming
 MMFormer = Model
+
+
+# 7 non-empty modality combinations for (bSSFP, LGE, T2w) matching RFNet / I-MMSeg Table 4 & 5
+MODALITY_COMBINATIONS: tuple[tuple[bool, bool, bool], ...] = (
+    (True, False, False),   # bSSFP only
+    (False, True, False),   # LGE only
+    (False, False, True),   # T2w only
+    (True, True, False),    # bSSFP + LGE
+    (True, False, True),    # bSSFP + T2w
+    (False, True, True),    # LGE + T2w
+    (True, True, True),     # All 3 modalities
+)
+
+
+def sample_modality_mask(
+    batch_size: int,
+    num_modals: int = 3,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    """Sample a random non-empty modality mask (B, num_modals) for missing-modality training."""
+    if num_modals != 3:
+        raise ValueError(f"sample_modality_mask expects num_modals=3, got {num_modals}")
+    table = torch.tensor(MODALITY_COMBINATIONS, dtype=torch.bool, device=device)
+    indices = torch.randint(0, len(MODALITY_COMBINATIONS), (batch_size,), device=device)
+    return table[indices]
+
+
+def parse_modality_mask(mask_str: str | None) -> tuple[bool, bool, bool] | None:
+    """Parse CLI modality mask (e.g. '1,0,1' or '101') into a 3-bool tuple, or None."""
+    if mask_str is None:
+        return None
+    raw = mask_str.strip()
+    if not raw:
+        return None
+    parts = [p.strip() for p in raw.split(",")] if "," in raw else list(raw)
+    if len(parts) != 3:
+        raise ValueError(f"Expected 3 modality flags (bSSFP,LGE,T2w) like '1,0,1' or '101', got {mask_str!r}")
+    parsed: list[bool] = []
+    for p in parts:
+        low = p.lower()
+        if low in ("1", "true", "t", "yes", "y"):
+            parsed.append(True)
+        elif low in ("0", "false", "f", "no", "n"):
+            parsed.append(False)
+        else:
+            raise ValueError(f"Invalid modality flag {p!r} in {mask_str!r}; use 0 or 1.")
+    if not any(parsed):
+        raise ValueError("At least one modality must be enabled in --modality-mask.")
+    return (parsed[0], parsed[1], parsed[2])

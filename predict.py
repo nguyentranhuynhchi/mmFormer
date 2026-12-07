@@ -42,7 +42,7 @@ from mmformer.data.dataset_myops import (
     normalize_dataset_name,
     resolve_default_split_dir,
 )
-from mmformer.mmformer import Model
+from mmformer.mmformer import Model, parse_modality_mask
 from mmformer.utils.metrics import BENCHMARK_PROTOCOLS
 
 
@@ -93,6 +93,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inference output directory; defaults to checkpoint run directory",
     )
     parser.add_argument("--split", default="test_vol", help="Split name to predict (default: test_vol)")
+    parser.add_argument(
+        "--modality-mask",
+        "--modality_mask",
+        dest="modality_mask",
+        type=str,
+        default=None,
+        help="Optional 3-modality availability mask (bSSFP,LGE,T2w), e.g. '1,0,1' or '101' (default: all enabled)",
+    )
     parser.add_argument("--device", type=str, default="auto", help="Execution device ('auto', 'cuda', 'cpu')")
     parser.add_argument(
         "--measure-efficiency",
@@ -139,10 +147,16 @@ def predict_case_volume(
     img_lge: np.ndarray,
     img_t2w: np.ndarray,
     device: torch.device,
+    modality_mask: tuple[bool, bool, bool] | None = None,
 ) -> np.ndarray:
     """Predict a 3D volume by running 2D slice inference and stacking along depth (H, W, D)."""
     h, w, d = img_bssfp.shape
     prediction_3d = np.zeros((h, w, d), dtype=np.uint8)
+    mask_tensor = (
+        torch.tensor([modality_mask], dtype=torch.bool, device=device)
+        if modality_mask is not None
+        else None
+    )
 
     model.eval()
     for slice_idx in range(d):
@@ -164,7 +178,7 @@ def predict_case_volume(
         # Shape (1, 3, 128, 128)
         x = torch.cat([t0, t1, t2], dim=1).to(device)
 
-        out = model(x)
+        out = model(x, mask=mask_tensor)
         logits = out[0] if isinstance(out, (tuple, list)) else out
 
         pred_slice = torch.argmax(logits, dim=1).squeeze(0).cpu().numpy().astype(np.uint8)
@@ -320,7 +334,14 @@ def main(argv=None):
                 torch.cuda.synchronize(device)
             start_time = time.perf_counter()
 
-            pred_3d = predict_case_volume(model, img_bssfp, img_lge, img_t2w, device)
+            pred_3d = predict_case_volume(
+                model,
+                img_bssfp,
+                img_lge,
+                img_t2w,
+                device,
+                modality_mask=parse_modality_mask(getattr(args, "modality_mask", None)),
+            )
 
             if device.type == "cuda":
                 torch.cuda.synchronize(device)

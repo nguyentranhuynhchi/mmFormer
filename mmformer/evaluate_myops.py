@@ -33,7 +33,7 @@ import numpy as np
 from scipy.ndimage import zoom
 import torch
 
-from mmformer.mmformer import Model
+from mmformer.mmformer import Model, parse_modality_mask
 from mmformer.data.dataset_myops import (
     MyopsVolumeDataset,
     canonicalize_label,
@@ -172,6 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", type=str, default="auto", help="Execution device ('auto', 'cuda', 'cpu')")
     parser.add_argument(
+        "--modality-mask",
+        "--modality_mask",
+        dest="modality_mask",
+        type=str,
+        default=None,
+        help="Optional 3-modality availability mask (bSSFP,LGE,T2w), e.g. '1,0,1' or '101' (default: all enabled)",
+    )
+    parser.add_argument(
         "--measure-efficiency",
         "--measure_efficiency",
         dest="measure_efficiency",
@@ -206,10 +214,16 @@ def predict_case_volume(
     img_lge: np.ndarray,
     img_t2w: np.ndarray,
     device: torch.device,
+    modality_mask: tuple[bool, bool, bool] | None = None,
 ) -> np.ndarray:
     """Predict a 3D volume by running 2D slice inference and stacking along depth (H, W, D)."""
     h, w, d = img_bssfp.shape
     prediction_3d = np.zeros((h, w, d), dtype=np.uint8)
+    mask_tensor = (
+        torch.tensor([modality_mask], dtype=torch.bool, device=device)
+        if modality_mask is not None
+        else None
+    )
 
     model.eval()
     with torch.no_grad():
@@ -227,7 +241,7 @@ def predict_case_volume(
             stacked = np.stack([s0, s1, s2], axis=0)  # (3, 128, 128)
             tensor = torch.from_numpy(stacked).unsqueeze(0).float().to(device)  # (1, 3, 128, 128)
 
-            fuse_pred = model(tensor)  # (1, 4, 128, 128) probability map
+            fuse_pred = model(tensor, mask=mask_tensor)  # (1, 4, 128, 128) probability map
             pred_slice = torch.argmax(fuse_pred, dim=1).squeeze(0).cpu().numpy().astype(np.uint8)
 
             if h != 128 or w != 128:
@@ -240,6 +254,7 @@ def predict_case_volume(
 
 def main(argv: Any = None) -> None:
     args = parse_args(argv)
+    modality_mask = parse_modality_mask(getattr(args, "modality_mask", None))
     norm_ds = normalize_dataset_name(args.dataset)
     split_dir = Path(args.list_dir) if args.list_dir else resolve_default_split_dir(norm_ds)
 
@@ -327,12 +342,11 @@ def main(argv: Any = None) -> None:
 
         rule_compliant, compliance_warnings, hardware_info = check_rule_compliance(
             device=device,
-            batch_size=getattr(args, "batch_size", 16),
-            max_epochs=getattr(args, "max_epochs", 300),
-            precision="fp32",
+            amp_mode="none",
             num_workers=0,
             pin_memory=False,
-            log=logger,
+            batch_size=getattr(args, "batch_size", 16),
+            planned_epochs=getattr(args, "epochs", getattr(args, "max_epochs", 300)),
         )
 
         eff_payload = build_efficiency_payload(
@@ -384,7 +398,7 @@ def main(argv: Any = None) -> None:
         spacing = case_sample.get("spacing", None)
 
         # Run 3D volume inference
-        pred_3d = predict_case_volume(model, img_bssfp, img_lge, img_t2w, device)
+        pred_3d = predict_case_volume(model, img_bssfp, img_lge, img_t2w, device, modality_mask=modality_mask)
 
         # Save test prediction in canonical format
         if args.save_predictions:
@@ -461,6 +475,7 @@ def main(argv: Any = None) -> None:
                 "dataset": norm_ds,
                 "evaluated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "total_cases": len(dataset),
+                "modality_mask": list(modality_mask) if modality_mask is not None else None,
             },
         }
         json_file = output_dir / "metrics.json"
